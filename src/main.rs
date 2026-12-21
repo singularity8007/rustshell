@@ -1,5 +1,5 @@
 use nix::sys::wait::{WaitStatus, waitpid};
-use nix::unistd::{ForkResult, chdir, execvp, fork};
+use nix::unistd::{ForkResult, Pid, chdir, execvp, fork};
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Write};
@@ -39,16 +39,13 @@ fn parse(tokens: Vec<String>) -> Vec<Command> {
     while let Some(tok) = iter.next() {
         match tok.as_str() {
             "<" => {
-                
                 cmd.input = iter.next();
             }
             ">" => {
-                
                 cmd.output = iter.next();
                 cmd.append = false;
             }
             ">>" => {
-                
                 cmd.output = iter.next();
                 cmd.append = true;
             }
@@ -98,7 +95,6 @@ fn parse(tokens: Vec<String>) -> Vec<Command> {
                 };
             }
             _ => {
-                
                 cmd.args.push(tok);
             }
         }
@@ -161,6 +157,7 @@ fn main() {
         let cmds = parse(tokenize(&line));
         let mut status = WPStatus::Success;
         let mut previous_fd: Option<i32> = None;
+        let mut pid_vec: Vec<Pid> = Vec::new();
         for cmd in cmds {
             if cmd.method == RunAs::OnSuccess && status == WPStatus::Failure {
                 continue;
@@ -266,6 +263,8 @@ fn main() {
                     std::process::exit(127); //127 = cmd not fonud
                 }
                 ForkResult::Parent { child } => {
+                    pid_vec.push(child);
+
                     if let Some(fd) = previous_fd {
                         unsafe {
                             libc::close(fd);
@@ -280,13 +279,17 @@ fn main() {
                         previous_fd = None;
                     }
 
-                    match waitpid(child, None) {
-                        Ok(WaitStatus::Exited(_, 0)) => {
-                            status = WPStatus::Success;
-                        }
+                    if !cmd.pipe_to_next {
+                        for pid in pid_vec.drain(..) {
+                            match waitpid(pid, None) {
+                                Ok(WaitStatus::Exited(_, 0)) => {
+                                    status = WPStatus::Success;
+                                }
 
-                        _ => {
-                            status = WPStatus::Failure;
+                                _ => {
+                                    status = WPStatus::Failure;
+                                }
+                            }
                         }
                     }
                 }
